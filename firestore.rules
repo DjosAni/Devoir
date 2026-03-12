@@ -1,0 +1,179 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required)
+    //   - displayName: string (required)
+    //   - role: string (required, 'student' or 'admin')
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: assignments
+    // Document ID: {assignmentId}
+    // Fields:
+    //   - title: string (required)
+    //   - description: string (required)
+    //   - dueDate: timestamp (required)
+    //   - createdAt: timestamp (required)
+    //   - createdBy: string (required)
+    //
+    // Collection: submissions
+    // Document ID: {submissionId}
+    // Fields:
+    //   - assignmentId: string (required)
+    //   - studentId: string (required)
+    //   - studentName: string (required)
+    //   - fileUrl: string (required)
+    //   - fileName: string (required)
+    //   - submittedAt: timestamp (required)
+    //   - grade: number (optional)
+    //   - feedback: string (optional)
+    //   - gradedAt: timestamp (optional)
+    //   - gradedBy: string (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
+        (request.auth.token.email == "anicetdjossou3@gmail.com")
+      );
+    }
+
+    function hasOnlyAllowedFields(allowedFields) {
+      return request.resource.data.keys().hasOnly(allowedFields);
+    }
+
+    function hasRequiredFields(requiredFields) {
+      return request.resource.data.keys().hasAll(requiredFields);
+    }
+
+    function isValidString(field, minLen, maxLen) {
+      return request.resource.data[field] is string && 
+             request.resource.data[field].size() >= minLen && 
+             request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) || 
+             (request.resource.data[field] is string && 
+              request.resource.data[field].size() >= minLen && 
+              request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(field, minVal, maxVal) {
+      return !(field in request.resource.data) || 
+             (request.resource.data[field] is number && 
+              request.resource.data[field] >= minVal && 
+              request.resource.data[field] <= maxVal);
+    }
+
+    function isValidOptionalTimestamp(field) {
+      return !(field in request.resource.data) || request.resource.data[field] is timestamp;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser() {
+      let allowed = ['uid', 'email', 'displayName', 'role', 'createdAt'];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(allowed) &&
+             request.resource.data.uid == request.auth.uid &&
+             isValidString('email', 3, 100) &&
+             isValidString('displayName', 1, 100) &&
+             request.resource.data.role in ['student', 'admin'] &&
+             request.resource.data.createdAt is timestamp;
+    }
+
+    function isValidAssignment() {
+      let allowed = ['title', 'description', 'dueDate', 'createdAt', 'createdBy', 'fileUrl', 'fileName'];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(['title', 'description', 'dueDate', 'createdAt', 'createdBy']) &&
+             isValidString('title', 1, 200) &&
+             isValidString('description', 0, 5000) &&
+             request.resource.data.dueDate is timestamp &&
+             request.resource.data.createdAt is timestamp &&
+             request.resource.data.createdBy == request.auth.uid &&
+             isValidOptionalString('fileUrl', 1, 5000) &&
+             isValidOptionalString('fileName', 1, 1000);
+    }
+
+    function isValidSubmission() {
+      let allowed = ['assignmentId', 'studentId', 'studentName', 'fileUrl', 'fileName', 'textContent', 'submittedAt', 'grade', 'feedback', 'gradedAt', 'gradedBy'];
+      let required = ['assignmentId', 'studentId', 'studentName', 'submittedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(required) &&
+             isValidString('assignmentId', 1, 100) &&
+             request.resource.data.studentId == request.auth.uid &&
+             isValidString('studentName', 1, 100) &&
+             isValidOptionalString('fileUrl', 1, 5000) &&
+             isValidOptionalString('fileName', 1, 1000) &&
+             isValidOptionalString('textContent', 0, 10000) &&
+             request.resource.data.submittedAt is timestamp &&
+             isValidOptionalNumber('grade', 0, 100) &&
+             isValidOptionalString('feedback', 0, 5000) &&
+             isValidOptionalTimestamp('gradedAt') &&
+             isValidOptionalString('gradedBy', 1, 100);
+    }
+
+    function isValidSubmissionGradeUpdate() {
+      return areImmutableFieldsUnchanged(['assignmentId', 'studentId', 'studentName', 'fileUrl', 'fileName', 'textContent', 'submittedAt']) &&
+             isValidOptionalNumber('grade', 0, 100) &&
+             isValidOptionalString('feedback', 0, 5000) &&
+             isValidOptionalTimestamp('gradedAt') &&
+             isValidOptionalString('gradedBy', 1, 100);
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isOwner(userId) && isValidUser() && (request.resource.data.role == 'student' || isAdmin());
+      allow update: if isAuthenticated() && isOwner(userId) && isValidUser() && (request.resource.data.role == resource.data.role || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /assignments/{assignmentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidAssignment();
+      allow update: if isAdmin() && isValidAssignment() && areImmutableFieldsUnchanged(['createdAt', 'createdBy']);
+      allow delete: if isAdmin();
+    }
+
+    match /submissions/{submissionId} {
+      allow read: if isAuthenticated() && (isAdmin() || resource.data.studentId == request.auth.uid);
+      allow create: if isAuthenticated() && isValidSubmission() && request.resource.data.studentId == request.auth.uid && !('grade' in request.resource.data);
+      allow update: if isAdmin() && isValidSubmissionGradeUpdate();
+      allow delete: if isAdmin() || (isAuthenticated() && resource.data.studentId == request.auth.uid && !('grade' in resource.data));
+    }
+  }
+}
